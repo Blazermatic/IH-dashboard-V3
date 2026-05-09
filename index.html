@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>IH Mining Dashboard</title>
+<script src="https://unpkg.com/react@18.2.0/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+
+<script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+<script src="https://unpkg.com/recharts@2.12.0/umd/Recharts.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.23.2/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0a0f1a;font-family:'Segoe UI',sans-serif;color:#e2e8f0}
+  button{cursor:pointer;font-family:inherit}
+  select,input{font-family:inherit}
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-track{background:#0a0f1a}
+  ::-webkit-scrollbar-thumb{background:#1e2a3a;border-radius:3px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useMemo } = React;
+const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ResponsiveContainer, Cell } = Recharts;
+
+// ─── OCCUPATIONAL EXPOSURE LIMITS — edit to match your jurisdiction ───────────
+const OEL = {
+  "Total Inhalable Dust":  { limit: 10,   unit: "mg/m³", method: "Gravimetric" },
+  "Respirable Dust":       { limit: 3,    unit: "mg/m³", method: "Gravimetric" },
+  "Respirable Silica":     { limit: 0.05, unit: "mg/m³", method: "XRD/FTIR"   },
+  "Noise TWA":             { limit: 85,   unit: "dB(A)", method: "Dosimeter"   },
+  "Welding Fume (Total)":  { limit: 1,    unit: "mg/m³", method: "Gravimetric" },
+  "Manganese (Welding)":   { limit: 0.1,  unit: "mg/m³", method: "ICP-MS"     },
+  "Chromium VI (Welding)": { limit: 0.01, unit: "mg/m³", method: "IC"         },
+};
+
+// ─── SEG DEFINITIONS — edit to match your site ───────────────────────────────
+const SEGS = {
+  "SEG-01: Open Pit Drillers":    { description: "Rotary/percussion drill operators, open pit",             site: "Pit A / Pit B"    },
+  "SEG-02: Crushing & Screening": { description: "Crusher operators, screen operators, processing plant",   site: "Processing Plant"  },
+  "SEG-03: Underground Miners":   { description: "Face drillers, boggers, charge-up crews, UG haul",        site: "Underground L3"    },
+  "SEG-04: Drill Rig Operators":  { description: "Surface drill rigs, blast hole drilling",                 site: "Pit B"             },
+  "SEG-05: Maintenance Welders":  { description: "Structural & maintenance welding, workshop & field",      site: "Workshop / Field"  },
+};
+
+// ─── MONITORING FREQUENCY RULES ──────────────────────────────────────────────
+const FREQ_RULES = [
+  { label:"High Risk",    minPct:100, maxPct:Infinity, intervalDays:30,  color:"#f87171", badge:"MONTHLY"    },
+  { label:"Elevated",     minPct:80,  maxPct:100,      intervalDays:60,  color:"#fb923c", badge:"BI-MONTHLY" },
+  { label:"Action Level", minPct:50,  maxPct:80,       intervalDays:90,  color:"#fbbf24", badge:"QUARTERLY"  },
+  { label:"Low",          minPct:0,   maxPct:50,       intervalDays:180, color:"#34d399", badge:"6-MONTHLY"  },
+];
+
+function getFreqRule(pct) {
+  return FREQ_RULES.find(r => pct >= r.minPct && pct < r.maxPct) ?? FREQ_RULES[FREQ_RULES.length-1];
+}
+function addDays(dateStr, days) {
+  const d = new Date(dateStr); d.setDate(d.getDate()+days);
+  return d.toISOString().slice(0,10);
+}
+function daysBetween(a,b) { return Math.round((new Date(b)-new Date(a))/86400000); }
+
+// ─── SAMPLE DATA — replace with your real results ────────────────────────────
+function s(date,worker,seg,role,site,agent,twa,dur){return{date,worker,seg,role,site,agent,twa,duration:dur};}
+const ALL_RECORDS = [
+  // TID — SEG-01
+  s("2026-01-06","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",6.2,480),
+  s("2026-01-13","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",7.8,480),
+  s("2026-01-20","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",5.9,480),
+  s("2026-01-27","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",8.4,480),
+  s("2026-02-03","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",9.1,480),
+  s("2026-02-10","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",7.3,480),
+  s("2026-02-17","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",11.2,480),
+  s("2026-02-24","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",8.8,480),
+  s("2026-03-03","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",7.6,480),
+  s("2026-03-10","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",6.9,480),
+  s("2026-03-17","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",9.3,480),
+  s("2026-03-24","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",8.1,480),
+  s("2026-04-01","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",7.2,480),
+  s("2026-04-08","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",10.8,480),
+  s("2026-04-15","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",6.5,480),
+  s("2026-04-22","W006","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",8.9,480),
+  s("2026-05-01","W001","SEG-01: Open Pit Drillers","Drill Operator","Pit A","Total Inhalable Dust",9.7,480),
+  // RD — SEG-02
+  s("2026-01-06","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",1.8,480),
+  s("2026-01-13","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",2.2,480),
+  s("2026-01-20","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",2.9,480),
+  s("2026-01-27","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",1.6,480),
+  s("2026-02-03","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",3.1,480),
+  s("2026-02-10","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",2.4,480),
+  s("2026-02-17","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",2.7,480),
+  s("2026-02-24","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",1.9,480),
+  s("2026-03-03","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",2.5,480),
+  s("2026-03-10","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",3.3,480),
+  s("2026-03-17","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",2.1,480),
+  s("2026-03-24","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",2.8,480),
+  s("2026-04-01","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",1.7,480),
+  s("2026-04-08","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",2.6,480),
+  s("2026-04-15","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",3.0,480),
+  s("2026-04-22","W007","SEG-02: Crushing & Screening","Screen Operator","Processing","Respirable Dust",2.3,480),
+  s("2026-05-01","W002","SEG-02: Crushing & Screening","Crusher Operator","Processing","Respirable Dust",2.9,480),
+  // Silica — SEG-03
+  s("2026-01-06","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.03,480),
+  s("2026-01-13","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.04,480),
+  s("2026-01-20","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.06,480),
+  s("2026-01-27","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.03,480),
+  s("2026-02-03","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.07,480),
+  s("2026-02-10","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.05,480),
+  s("2026-02-17","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.08,480),
+  s("2026-02-24","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.04,480),
+  s("2026-03-03","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.06,480),
+  s("2026-03-10","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.05,480),
+  s("2026-03-17","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.07,480),
+  s("2026-03-24","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.04,480),
+  s("2026-04-01","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.09,480),
+  s("2026-04-08","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.06,480),
+  s("2026-04-15","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.05,480),
+  s("2026-04-22","W008","SEG-03: Underground Miners","Bogger Operator","UG L3","Respirable Silica",0.07,480),
+  s("2026-05-01","W003","SEG-03: Underground Miners","UG Face Driller","UG L3","Respirable Silica",0.06,480),
+  // Noise — SEG-04
+  s("2026-01-06","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",92,480),
+  s("2026-01-13","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",88,480),
+  s("2026-01-20","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",94,480),
+  s("2026-01-27","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",87,480),
+  s("2026-02-03","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",91,480),
+  s("2026-02-10","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",96,480),
+  s("2026-02-17","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",89,480),
+  s("2026-02-24","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",93,480),
+  s("2026-03-03","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",90,480),
+  s("2026-03-10","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",88,480),
+  s("2026-03-17","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",95,480),
+  s("2026-03-24","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",87,480),
+  s("2026-04-01","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",92,480),
+  s("2026-04-08","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",94,480),
+  s("2026-04-15","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",86,480),
+  s("2026-04-22","W009","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",91,480),
+  s("2026-05-01","W004","SEG-04: Drill Rig Operators","Drill Rig Operator","Pit B","Noise TWA",93,480),
+  // Welding — SEG-05
+  s("2026-01-06","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.6,480),
+  s("2026-01-13","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.9,480),
+  s("2026-01-20","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.3,480),
+  s("2026-01-27","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.7,480),
+  s("2026-02-03","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.1,480),
+  s("2026-02-10","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.8,480),
+  s("2026-02-17","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.4,480),
+  s("2026-02-24","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.9,480),
+  s("2026-03-03","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.2,480),
+  s("2026-03-10","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.7,480),
+  s("2026-03-17","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.5,480),
+  s("2026-03-24","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.0,480),
+  s("2026-04-01","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.8,480),
+  s("2026-04-08","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.3,480),
+  s("2026-04-15","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.6,480),
+  s("2026-04-22","W010","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",1.1,480),
+  s("2026-05-01","W005","SEG-05: Maintenance Welders","Welder","Workshop","Welding Fume (Total)",0.9,480),
+  s("2026-01-06","W005","SEG-05: Maintenance Welders","Welder","Workshop","Manganese (Welding)",0.06,480),
+  s("2026-02-10","W005","SEG-05: Maintenance Welders","Welder","Workshop","Manganese (Welding)",0.09,480),
+  s("2026-03-03","W010","SEG-05: Maintenance Welders","Welder","Workshop","Manganese (Welding)",0.11,480),
+  s("2026-04-01","W010","SEG-05: Maintenance Welders","Welder","Workshop","Manganese (Welding)",0.08,480),
+  s("2026-05-01","W005","SEG-05: Maintenance Welders","Welder","Workshop","Manganese (Welding)",0.12,480),
+  s("2026-01-06","W005","SEG-05: Maintenance Welders","Welder","Workshop","Chromium VI (Welding)",0.004,480),
+  s("2026-02-10","W005","SEG-05: Maintenance Welders","Welder","Workshop","Chromium VI (Welding)",0.008,480),
+  s("2026-03-03","W010","SEG-05: Maintenance Welders","Welder","Workshop","Chromium VI (Welding)",0.012,480),
+  s("2026-04-01","W010","SEG-05: Maintenance Welders","Welder","Workshop","Chromium VI (Welding)",0.009,480),
+  s("2026-05-01","W005","SEG-05: Maintenance Welders","Welder","Workshop","Chromium VI (Welding)",0.015,480),
+];
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+function getStatus(twa, agent) {
+  const lim = OEL[agent]?.limit ?? 1;
+  const r = twa / lim;
+  if (r >= 1) return "exceedance";
+  if (r >= 0.8) return "warning";
+  return "ok";
+}
+const STATUS_COLORS = { ok:"#34d399", warning:"#fbbf24", exceedance:"#f87171" };
+function barColor(twa, agent) { return STATUS_COLORS[getStatus(twa, agent)]; }
+
+function StatusPill({ status }) {
+  const labels = { ok:"COMPLIANT", warning:"WARNING", exceedance:"EXCEEDED" };
+  const colors = { ok:"#34d399", warning:"#fbbf24", exceedance:"#f87171" };
+  return <span style={{ background:colors[status]+"22", color:colors[status], border:`1px solid ${colors[status]}44`, borderRadius:3, fontSize:10, padding:"2px 8px", fontFamily:"monospace", letterSpacing:1, fontWeight:700 }}>{labels[status]}</span>;
+}
+
+function getISOWeek(d) {
+  const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+}
+function getPeriodKey(dateStr, period) {
+  const d = new Date(dateStr), y = d.getFullYear(), m = d.getMonth(), w = getISOWeek(d);
+  switch(period) {
+    case "Daily":     return dateStr;
+    case "Weekly":    return `${y}-W${String(w).padStart(2,"0")}`;
+    case "Monthly":   return `${y}-${String(m+1).padStart(2,"0")}`;
+    case "Quarterly": return `${y}-Q${Math.floor(m/3)+1}`;
+    case "Bi-Annual": return `${y}-H${m<6?1:2}`;
+    case "Annual":    return `${y}`;
+    default:          return dateStr;
+  }
+}
+function getPeriodLabel(key, period) {
+  const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  if (period === "Monthly") { const [y,m] = key.split("-"); return `${months[parseInt(m)-1]} ${y}`; }
+  if (period === "Bi-Annual") { const [y,h] = key.split("-"); return `${h==="H1"?"Jan–Jun":"Jul–Dec"} ${y}`; }
+  return key;
+}
+function groupByPeriod(records, period) {
+  const map = {};
+  records.forEach(r => {
+    const key = getPeriodKey(r.date, period);
+    if (!map[key]) map[key] = [];
+    map[key].push(r);
+  });
+  return Object.entries(map).sort(([a],[b])=>a.localeCompare(b)).map(([key,recs])=>({
+    period: getPeriodLabel(key, period), key,
+    avg: parseFloat((recs.reduce((s,r)=>s+r.twa,0)/recs.length).toFixed(4)),
+    max: parseFloat(Math.max(...recs.map(r=>r.twa)).toFixed(4)),
+    count: recs.length,
+    exceedances: recs.filter(r=>r.twa > OEL[recs[0].agent]?.limit).length,
+  }));
+}
+
+const AGENT_GROUPS = {
+  "Dust (TID)":    ["Total Inhalable Dust"],
+  "Dust (RD)":     ["Respirable Dust"],
+  "Silica":        ["Respirable Silica"],
+  "Noise":         ["Noise TWA"],
+  "Welding Fumes": ["Welding Fume (Total)","Manganese (Welding)","Chromium VI (Welding)"],
+};
+const PERIODS = ["Daily","Weekly","Monthly","Quarterly","Bi-Annual","Annual"];
+const TODAY = "2026-05-09";
+
+// ─── TREND PANEL ─────────────────────────────────────────────────────────────
+function TrendPanel({ agent, records, period }) {
+  const oel = OEL[agent]; if (!oel) return null;
+  const grouped = groupByPeriod(records, period);
+  return (
+    <div style={{ background:"#131924", border:"1px solid #1e2a3a", borderRadius:6, padding:18 }}>
+      <div style={{ fontSize:13, fontWeight:700, color:"#e2e8f0", marginBottom:4 }}>{agent}</div>
+      <div style={{ fontSize:11, color:"#64748b", marginBottom:14 }}>OEL: {oel.limit} {oel.unit} · Method: {oel.method}</div>
+      <ResponsiveContainer width="100%" height={170}>
+        <BarChart data={grouped} margin={{ top:4, right:24, left:0, bottom:4 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#1e2a3a"/>
+          <XAxis dataKey="period" tick={{ fill:"#64748b", fontSize:10 }} axisLine={false} tickLine={false}/>
+          <YAxis tick={{ fill:"#64748b", fontSize:10 }} axisLine={false} tickLine={false} width={46}/>
+          <Tooltip contentStyle={{ background:"#0f1622", border:"1px solid #1e2a3a", borderRadius:6, fontSize:12 }} labelStyle={{ color:"#94a3b8" }}/>
+          <ReferenceLine y={oel.limit} stroke="#f87171" strokeDasharray="4 3" strokeWidth={1.5} label={{ value:"OEL", fill:"#f87171", fontSize:10, position:"right" }}/>
+          <ReferenceLine y={oel.limit*0.5} stroke="#fbbf24" strokeDasharray="4 3" strokeWidth={1} label={{ value:"50%", fill:"#fbbf24", fontSize:10, position:"right" }}/>
+          <Bar dataKey="avg" name="Avg TWA" radius={[3,3,0,0]}>
+            {grouped.map((g,i) => <Cell key={i} fill={barColor(g.avg, agent)} opacity={0.85}/>)}
+          </Bar>
+          <Bar dataKey="max" name="Peak" radius={[3,3,0,0]} fill="#60a5fa" opacity={0.3}/>
+        </BarChart>
+      </ResponsiveContainer>
+      <div style={{ display:"flex", gap:8, marginTop:10, flexWrap:"wrap" }}>
+        {grouped.slice(-3).map((g,i) => (
+          <div key={i} style={{ background:"#0f1622", borderRadius:4, padding:"6px 10px", flex:1, borderLeft:`3px solid ${barColor(g.avg,agent)}` }}>
+            <div style={{ fontSize:10, color:"#64748b" }}>{g.period}</div>
+            <div style={{ fontSize:13, fontFamily:"monospace", color:"#e2e8f0", fontWeight:700 }}>{g.avg} <span style={{ fontSize:10, color:"#64748b" }}>{oel.unit}</span></div>
+            <div style={{ fontSize:10, color:"#64748b" }}>n={g.count} · {g.exceedances} exceed</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── SEG SUMMARY ─────────────────────────────────────────────────────────────
+function SEGSummaryTable({ records, agent }) {
+  const oel = OEL[agent]; if (!oel || !records.length) return null;
+  const bySeg = {};
+  records.forEach(r => {
+    if (!bySeg[r.seg]) bySeg[r.seg] = { seg:r.seg, samples:[], workers:new Set(), roles:new Set() };
+    bySeg[r.seg].samples.push(r.twa);
+    bySeg[r.seg].workers.add(r.worker);
+    bySeg[r.seg].roles.add(r.role);
+  });
+  const rows = Object.values(bySeg).map(s => {
+    const avg = parseFloat((s.samples.reduce((a,b)=>a+b,0)/s.samples.length).toFixed(4));
+    const max = parseFloat(Math.max(...s.samples).toFixed(4));
+    const exceed = s.samples.filter(v=>v>oel.limit).length;
+    return { seg:s.seg, avg, max, n:s.samples.length, exceed, pctExceed:Math.round((exceed/s.samples.length)*100), workerCount:s.workers.size, roles:[...s.roles].join(", ") };
+  });
+  return (
+    <div style={{ background:"#131924", border:"1px solid #1e2a3a", borderRadius:6, padding:18 }}>
+      <div style={{ display:"flex", alignItems:"baseline", gap:10, marginBottom:14 }}>
+        <div style={{ fontSize:13, fontWeight:700, color:"#e2e8f0" }}>Similar Exposure Groups</div>
+        <div style={{ fontSize:11, color:"#64748b" }}>— {agent} · OEL: {oel.limit} {oel.unit}</div>
+      </div>
+      <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+        {rows.map((r,i) => {
+          const st = getStatus(r.avg, agent);
+          const barCol = STATUS_COLORS[st];
+          const pctOfOel = ((r.avg/oel.limit)*100).toFixed(1);
+          return (
+            <div key={i} style={{ background:"#0f1622", borderRadius:5, padding:"14px 16px", borderLeft:`4px solid ${barCol}` }}>
+              <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:8, flexWrap:"wrap", gap:6 }}>
+                <div>
+                  <div style={{ fontSize:12, fontWeight:700, color:"#e2e8f0" }}>{r.seg}</div>
+                  <div style={{ fontSize:11, color:"#64748b", marginTop:2 }}>{SEGS[r.seg]?.description}</div>
+                  <div style={{ fontSize:10, color:"#475569", marginTop:1 }}>{r.workerCount} worker{r.workerCount!==1?"s":""} · {r.roles} · {SEGS[r.seg]?.site}</div>
+                </div>
+                <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+                  <div style={{ textAlign:"right" }}>
+                    <div style={{ fontFamily:"monospace", fontSize:18, fontWeight:700, color:barCol }}>{r.avg}</div>
+                    <div style={{ fontSize:10, color:"#64748b" }}>avg {oel.unit}</div>
+                  </div>
+                  <StatusPill status={st}/>
+                </div>
+              </div>
+              <div style={{ background:"#1e2a3a", borderRadius:3, height:6, marginBottom:8 }}>
+                <div style={{ width:`${Math.min((r.avg/oel.limit)*100,100)}%`, height:"100%", background:barCol, borderRadius:3 }}/>
+              </div>
+              <div style={{ display:"flex", gap:16, fontSize:11, flexWrap:"wrap" }}>
+                <span style={{ color:"#64748b" }}>Peak: <span style={{ color:r.max>oel.limit?"#f87171":"#94a3b8", fontFamily:"monospace" }}>{r.max} {oel.unit}</span></span>
+                <span style={{ color:"#64748b" }}>Samples: <span style={{ color:"#94a3b8", fontFamily:"monospace" }}>{r.n}</span></span>
+                <span style={{ color:"#64748b" }}>% of OEL: <span style={{ color:barCol, fontFamily:"monospace", fontWeight:700 }}>{pctOfOel}%</span></span>
+                <span style={{ color:"#64748b" }}>Exceedances: <span style={{ color:r.exceed>0?"#f87171":"#34d399", fontFamily:"monospace", fontWeight:700 }}>{r.exceed} ({r.pctExceed}%)</span></span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ─── RAW RESULTS TABLE ────────────────────────────────────────────────────────
+function ResultsTable({ records, agent }) {
+  const oel = OEL[agent];
+  if (!oel || !records.length) return <div style={{ color:"#64748b", fontSize:12, padding:20, textAlign:"center" }}>No records for selected filters.</div>;
+  const sorted = [...records].sort((a,b)=>b.date.localeCompare(a.date));
+  return (
+    <div style={{ background:"#131924", border:"1px solid #1e2a3a", borderRadius:6, padding:18, overflowX:"auto" }}>
+      <div style={{ fontSize:13, fontWeight:700, color:"#e2e8f0", marginBottom:12 }}>Individual Sample Results — {agent}</div>
+      <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12, minWidth:580 }}>
+        <thead>
+          <tr style={{ color:"#64748b", borderBottom:"1px solid #1e2a3a" }}>
+            {["Date","Worker ID","SEG","Role","TWA","% of OEL","Duration (min)","Status"].map(h => (
+              <th key={h} style={{ textAlign:h==="TWA"||h==="% of OEL"||h==="Duration (min)"?"right":"left", paddingBottom:8, fontWeight:600, paddingRight:8 }}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((r,i) => {
+            const pct = ((r.twa/oel.limit)*100).toFixed(1);
+            const st = getStatus(r.twa, agent);
+            const pctColor = st==="exceedance"?"#f87171":st==="warning"?"#fbbf24":"#34d399";
+            return (
+              <tr key={i} style={{ borderBottom:"1px solid #0f1622" }}>
+                <td style={{ padding:"7px 8px 7px 0", fontFamily:"monospace", color:"#94a3b8" }}>{r.date}</td>
+                <td style={{ padding:"7px 8px", fontFamily:"monospace", color:"#60a5fa" }}>{r.worker}</td>
+                <td style={{ padding:"7px 8px", color:"#94a3b8", fontSize:11 }}>{r.seg}</td>
+                <td style={{ padding:"7px 8px", color:"#e2e8f0" }}>{r.role}</td>
+                <td style={{ textAlign:"right", fontFamily:"monospace", color:"#e2e8f0", paddingRight:8 }}>{r.twa} {oel.unit}</td>
+                <td style={{ textAlign:"right", fontFamily:"monospace", color:pctColor, fontWeight:700, paddingRight:8 }}>{pct}%</td>
+                <td style={{ textAlign:"right", color:"#64748b", paddingRight:8 }}>{r.duration}</td>
+                <td><StatusPill status={st}/></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─── FREQUENCY TRACKER ───────────────────────────────────────────────────────
+function buildSchedule(records) {
+  const map = {};
+  records.forEach(r => {
+    const key = `${r.seg}||${r.agent}`;
+    if (!map[key]) map[key] = { seg:r.seg, agent:r.agent, samples:[] };
+    map[key].samples.push({ date:r.date, twa:r.twa });
+  });
+  return Object.values(map).map(({ seg, agent, samples }) => {
+    const oel = OEL[agent];
+    const sorted = [...samples].sort((a,b)=>b.date.localeCompare(a.date));
+    const last = sorted[0];
+    const pctOfOel = (last.twa / oel.limit) * 100;
+    const rule = getFreqRule(pctOfOel);
+    const dueDate = addDays(last.date, rule.intervalDays);
+    const daysUntilDue = daysBetween(TODAY, dueDate);
+    return { seg, agent, unit:oel.unit, lastDate:last.date, lastTwa:last.twa, pctOfOel:parseFloat(pctOfOel.toFixed(1)), rule, dueDate, daysUntilDue, overdue:daysUntilDue<0, dueSoon:daysUntilDue>=0&&daysUntilDue<=14, totalSamples:samples.length };
+  }).sort((a,b)=>a.daysUntilDue-b.daysUntilDue);
+}
+
+function SEGFrequencyTracker({ records }) {
+  const [filterSeg, setFilterSeg] = useState("All SEGs");
+  const schedule = useMemo(() => buildSchedule(records), []);
+  const segOptions = ["All SEGs", ...Object.keys(SEGS)];
+  const filtered = filterSeg === "All SEGs" ? schedule : schedule.filter(r => r.seg === filterSeg);
+  const overdueCount  = schedule.filter(r=>r.overdue).length;
+  const dueSoonCount  = schedule.filter(r=>r.dueSoon).length;
+  const onTrackCount  = schedule.filter(r=>!r.overdue&&!r.dueSoon).length;
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12 }}>
+        {[{label:"Overdue",val:overdueCount,color:"#f87171",sub:"Past due date"},{label:"Due ≤ 14 days",val:dueSoonCount,color:"#fbbf24",sub:"Schedule now"},{label:"On Track",val:onTrackCount,color:"#34d399",sub:"Within window"}].map(k => (
+          <div key={k.label} style={{ background:"#131924", borderTop:`3px solid ${k.color}`, border:`1px solid ${k.color}22`, borderRadius:6, padding:"14px 18px" }}>
+            <div style={{ fontSize:26, fontWeight:700, fontFamily:"monospace", color:k.color }}>{k.val}</div>
+            <div style={{ fontSize:12, color:"#e2e8f0", fontWeight:600 }}>{k.label}</div>
+            <div style={{ fontSize:11, color:"#64748b", marginTop:2 }}>{k.sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ background:"#131924", border:"1px solid #1e2a3a", borderRadius:6, padding:"12px 18px" }}>
+        <div style={{ fontSize:11, color:"#64748b", letterSpacing:1, textTransform:"uppercase", fontFamily:"monospace", marginBottom:10 }}>Sampling Frequency Rules — based on % of OEL</div>
+        <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+          {FREQ_RULES.map(r => (
+            <div key={r.label} style={{ background:`${r.color}11`, border:`1px solid ${r.color}44`, borderRadius:4, padding:"6px 14px", display:"flex", alignItems:"center", gap:8 }}>
+              <div style={{ width:8, height:8, borderRadius:"50%", background:r.color }}/>
+              <span style={{ fontSize:11, color:r.color, fontWeight:700 }}>{r.badge}</span>
+              <span style={{ fontSize:11, color:"#64748b" }}>{r.minPct}–{r.maxPct===Infinity?"100+":r.maxPct}% OEL</span>
+              <span style={{ fontSize:11, color:"#475569" }}>every {r.intervalDays}d</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div style={{ display:"flex", gap:6, alignItems:"center", flexWrap:"wrap" }}>
+        <span style={{ fontSize:11, color:"#64748b", fontFamily:"monospace" }}>FILTER:</span>
+        {segOptions.map(s => (
+          <button key={s} onClick={()=>setFilterSeg(s)} style={{ background:filterSeg===s?"#1e3a5f":"#131924", border:`1px solid ${filterSeg===s?"#60a5fa":"#1e2a3a"}`, color:filterSeg===s?"#60a5fa":"#64748b", padding:"4px 12px", borderRadius:4, fontSize:11, fontWeight:filterSeg===s?700:400 }}>{s.replace(/SEG-0\d: /,"")}</button>
+        ))}
+      </div>
+      <div style={{ background:"#131924", border:"1px solid #1e2a3a", borderRadius:6, padding:18 }}>
+        <div style={{ fontSize:13, fontWeight:700, color:"#e2e8f0", marginBottom:14 }}>Monitoring Schedule <span style={{ fontSize:11, color:"#64748b", fontWeight:400 }}>— today: {TODAY}</span></div>
+        <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+          {filtered.map((row,i) => {
+            const uc = row.overdue?"#f87171":row.dueSoon?"#fbbf24":"#34d399";
+            const ub = row.overdue?"#3a0f0f":row.dueSoon?"#3a2e0a":"#0f2a1a";
+            const elapsed = daysBetween(row.lastDate, TODAY);
+            const elapsedPct = Math.min((elapsed/row.rule.intervalDays)*100,100);
+            return (
+              <div key={i} style={{ background:"#0f1622", borderRadius:5, padding:"12px 14px", borderLeft:`4px solid ${uc}` }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", flexWrap:"wrap", gap:8, marginBottom:8 }}>
+                  <div style={{ flex:1 }}>
+                    <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
+                      <span style={{ fontSize:12, fontWeight:700, color:"#e2e8f0" }}>{row.seg}</span>
+                      <span style={{ background:`${row.rule.color}22`, color:row.rule.color, border:`1px solid ${row.rule.color}44`, fontSize:9, padding:"1px 7px", borderRadius:3, fontFamily:"monospace", fontWeight:700, letterSpacing:1 }}>{row.rule.badge}</span>
+                    </div>
+                    <div style={{ fontSize:11, color:"#64748b", marginTop:3 }}>{row.agent} · {row.totalSamples} samples on record</div>
+                  </div>
+                  <div style={{ background:ub, border:`1px solid ${uc}55`, borderRadius:5, padding:"6px 12px", textAlign:"center", minWidth:110 }}>
+                    <div style={{ fontSize:11, fontWeight:700, color:uc, fontFamily:"monospace" }}>{row.overdue?`OVERDUE by ${Math.abs(row.daysUntilDue)}d`:`Due in ${row.daysUntilDue}d`}</div>
+                    <div style={{ fontSize:10, color:"#64748b", marginTop:2 }}>Due: {row.dueDate}</div>
+                  </div>
+                </div>
+                <div style={{ marginBottom:8 }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", fontSize:10, color:"#475569", marginBottom:4 }}>
+                    <span>Last: {row.lastDate}</span>
+                    <span>{Math.round(elapsedPct)}% elapsed</span>
+                    <span>Due: {row.dueDate}</span>
+                  </div>
+                  <div style={{ background:"#1e2a3a", borderRadius:3, height:6 }}>
+                    <div style={{ width:`${elapsedPct}%`, height:"100%", borderRadius:3, background:elapsedPct>=100?"#f87171":elapsedPct>=80?"#fbbf24":"#38bdf8" }}/>
+                  </div>
+                </div>
+                <div style={{ display:"flex", gap:16, fontSize:11, flexWrap:"wrap" }}>
+                  <span style={{ color:"#64748b" }}>Last TWA: <span style={{ fontFamily:"monospace", color:"#e2e8f0" }}>{row.lastTwa} {row.unit}</span></span>
+                  <span style={{ color:"#64748b" }}>% of OEL: <span style={{ fontFamily:"monospace", color:row.rule.color, fontWeight:700 }}>{row.pctOfOel}%</span></span>
+                  <span style={{ color:"#64748b" }}>Interval: <span style={{ color:"#94a3b8" }}>every {row.rule.intervalDays}d</span></span>
+                  <span style={{ color:"#64748b" }}>Risk: <span style={{ color:row.rule.color, fontWeight:700 }}>{row.rule.label}</span></span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── MAIN APP ─────────────────────────────────────────────────────────────────
+function App() {
+  const [activeGroup, setActiveGroup] = useState("Dust (TID)");
+  const [period, setPeriod] = useState("Monthly");
+  const [view, setView] = useState("trends");
+  const agents = AGENT_GROUPS[activeGroup];
+  const filteredRecords = useMemo(() => ALL_RECORDS.filter(r => agents.includes(r.agent)), [activeGroup]);
+  const totalSamples = filteredRecords.length;
+  const exceedances = filteredRecords.filter(r => getStatus(r.twa, r.agent) === "exceedance").length;
+  const warnings    = filteredRecords.filter(r => getStatus(r.twa, r.agent) === "warning").length;
+
+  return (
+    <div style={{ background:"#0a0f1a", minHeight:"100vh", color:"#e2e8f0", padding:24 }}>
+      {/* Header */}
+      <div style={{ marginBottom:20 }}>
+        <div style={{ fontSize:11, letterSpacing:4, color:"#f59e0b", fontFamily:"monospace", marginBottom:4 }}>◆ PERSONAL MONITORING PROGRAMME</div>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:12 }}>
+          <div>
+            <h1 style={{ margin:0, fontSize:22, fontWeight:700, color:"#f1f5f9" }}>Worker Exposure Records</h1>
+            <div style={{ fontSize:12, color:"#64748b", marginTop:3 }}>TID · RD · Silica · Noise · Welding Fumes</div>
+          </div>
+          <div style={{ display:"flex", gap:10 }}>
+            {[{label:"Samples",val:totalSamples,color:"#60a5fa"},{label:"Warnings",val:warnings,color:"#fbbf24"},{label:"Exceedances",val:exceedances,color:"#f87171"}].map(k => (
+              <div key={k.label} style={{ background:"#131924", border:`1px solid ${k.color}22`, borderTop:`2px solid ${k.color}`, borderRadius:5, padding:"8px 16px", textAlign:"center", minWidth:80 }}>
+                <div style={{ fontSize:22, fontWeight:700, fontFamily:"monospace", color:k.color }}>{k.val}</div>
+                <div style={{ fontSize:10, color:"#64748b" }}>{k.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Hazard tabs */}
+      <div style={{ display:"flex", gap:6, marginBottom:14, flexWrap:"wrap" }}>
+        {Object.keys(AGENT_GROUPS).map(g => (
+          <button key={g} onClick={()=>setActiveGroup(g)} style={{ background:activeGroup===g?"#1e3a5f":"#131924", border:`1px solid ${activeGroup===g?"#60a5fa":"#1e2a3a"}`, color:activeGroup===g?"#60a5fa":"#64748b", padding:"7px 16px", borderRadius:5, fontSize:12, fontWeight:activeGroup===g?700:400 }}>{g}</button>
+        ))}
+      </div>
+
+      {/* Period + view controls */}
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14, flexWrap:"wrap", gap:8 }}>
+        <div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>
+          {PERIODS.map(p => (
+            <button key={p} onClick={()=>setPeriod(p)} style={{ background:period===p?"#f59e0b22":"#131924", border:`1px solid ${period===p?"#f59e0b":"#1e2a3a"}`, color:period===p?"#f59e0b":"#64748b", padding:"5px 12px", borderRadius:4, fontSize:11, fontFamily:"monospace", fontWeight:period===p?700:400 }}>{p}</button>
+          ))}
+        </div>
+        <div style={{ display:"flex", gap:4 }}>
+          {[["trends","📈 Trends"],["seg","👷 By SEG"],["results","📋 Raw Results"],["schedule","🗓 Schedule"]].map(([v,l]) => (
+            <button key={v} onClick={()=>setView(v)} style={{ background:view===v?"#131924":"transparent", border:`1px solid ${view===v?"#334155":"transparent"}`, color:view===v?"#e2e8f0":"#64748b", padding:"5px 12px", borderRadius:4, fontSize:11 }}>{l}</button>
+          ))}
+        </div>
+      </div>
+
+      {/* Content */}
+      {view === "trends" && (
+        <div style={{ display:"grid", gridTemplateColumns:agents.length>1?"1fr 1fr":"1fr", gap:14 }}>
+          {agents.map(agent => <TrendPanel key={agent} agent={agent} records={filteredRecords.filter(r=>r.agent===agent)} period={period}/>)}
+        </div>
+      )}
+      {view === "seg" && (
+        <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+          {agents.map(agent => <SEGSummaryTable key={agent} agent={agent} records={filteredRecords.filter(r=>r.agent===agent)}/>)}
+        </div>
+      )}
+      {view === "results" && (
+        <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+          {agents.map(agent => <ResultsTable key={agent} agent={agent} records={filteredRecords.filter(r=>r.agent===agent)}/>)}
+        </div>
+      )}
+      {view === "schedule" && <SEGFrequencyTracker records={ALL_RECORDS}/>}
+
+      <div style={{ marginTop:24, fontSize:10, color:"#334155", textAlign:"center", letterSpacing:1 }}>
+        TID = Total Inhalable Dust · RD = Respirable Dust · TWA = Time-Weighted Average · OEL = Occupational Exposure Limit · Action Level = 50% OEL
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
